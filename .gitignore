@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+# Datos personales generados por la herramienta
+.huella/
+datos.json
+informe*.html
+reclamacion_*.txt
+cartas/
+*.eml
+.env
