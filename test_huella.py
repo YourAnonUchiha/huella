@@ -5,10 +5,10 @@ from pathlib import Path
 from unittest import mock
 import huella as h
 
-XON = {"ExposedBreaches": {"breaches_details": [
+XON = {"PastesSummary": {"cnt": 2}, "ExposedBreaches": {"breaches_details": [
     {"breach": "Dropbox", "domain": "dropbox.com", "xposed_date": "2012", "password_risk": "hardtocrack", "xposed_data": "Email addresses;Passwords"},
     {"breach": "Malo<script>alert(1)</script>\x1b[31m", "domain": "", "xposed_date": "2020", "password_risk": "plaintext", "xposed_data": "IP addresses;Phone numbers;Physical addresses"}]}}
-HIBP = [{"Name": "Dropbox", "Title": "Dropbox", "Domain": "dropbox.com", "BreachDate": "2012-07-01", "DataClasses": ["Email addresses", "Passwords", "Names"], "IsStealerLog": False}]
+HIBP = [{"Name": "Dropbox", "Title": "Dropbox", "Domain": "dropbox.com", "BreachDate": "2012-07-01", "DataClasses": ["Email addresses", "Passwords", "Names"], "IsStealerLog": True}]
 
 
 class SMTP:
@@ -47,9 +47,22 @@ class T(unittest.TestCase):
         self.run_("informe", "--no-abrir"); t = (h.CASA / "informe.html").read_text("utf-8")
         self.assertNotIn("<script", t); self.assertIn("&lt;script", t)
 
-    def test_fusion_dos_fuentes(self):
-        with mock.patch.dict(os.environ, {"HIBP_API_KEY": "k"}), self.http((200, json.dumps(XON)), (200, json.dumps(HIBP))): self.run_("filtraciones")
-        self.assertIn("2 filtraciones", self.out); self.assertIn("Nombre", self.out)
+    def test_circulacion_y_pastes(self):
+        with self.http((200, json.dumps(XON))): self.run_("filtraciones")
+        self.assertIn("volcados públicos", self.out); self.assertIn("EN CIRCULACIÓN", self.out)
+        f = h.cargar()["filtraciones"]["ana@gmail.com"]
+        self.assertEqual(h.pastes_de(f), 2)
+        bs = h.fusionar(f)
+        self.assertTrue(any(h.en_circulacion(b) for b in bs))
+        self.run_("informe", "--no-abrir")
+        self.assertIn("En manos de terceros", (h.CASA / "informe.html").read_text("utf-8"))
+
+    def test_fusion_dos_fuentes_e_infostealer(self):
+        with mock.patch.dict(os.environ, {"HIBP_API_KEY": "k"}), self.http((200, json.dumps(XON)), (200, json.dumps(HIBP)), (200, "[]")):
+            self.run_("filtraciones")
+        self.assertIn("filtraciones", self.out); self.assertIn("Nombre", self.out)
+        bs = h.fusionar(h.cargar()["filtraciones"]["ana@gmail.com"])
+        self.assertTrue(any(b.get("infostealer") for b in bs))
 
     def test_fallo_no_es_limpio(self):
         for r in ((500, ""), (200, "{}"), (200, "<html>"), (429, "")):
@@ -107,6 +120,11 @@ class T(unittest.TestCase):
 
     def test_mes_natural(self):
         self.assertEqual(h.mas_meses(date(2027, 1, 31), 1), date(2027, 2, 28)); self.assertEqual(h.mas_meses(date(2026, 12, 28), 1), date(2027, 1, 28))
+
+    def test_demo_sin_red(self):
+        out = Path(self.t.name) / "demo.html"
+        self.run_("demo", "--salida", str(out)); t = out.read_text("utf-8")
+        self.assertIn("En manos de terceros", t); self.assertIn("infostealer", t); self.assertIn("volcados públicos", t)
 
     def test_todas_las_cartas_validas(self):
         c = h.contactos(); self.run_("solicitar", "brokers", "--nivel", "2"); db = h.cargar()

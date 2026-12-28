@@ -3,7 +3,13 @@
 
 Solo biblioteca estándar (Python 3.9+). Todo se guarda en local (~/.huella).
 Úsala con TUS direcciones, o con las de quien te lo haya autorizado.
+
+Autor:       YourAnonUchiha  ·  Licencia: MIT
+Repositorio: https://github.com/YourAnonUchiha/huella
 """
+__author__ = "YourAnonUchiha"
+__license__ = "MIT"
+
 import argparse, calendar, getpass, hashlib, html, json, os, re, secrets, smtplib
 import ssl, sys, tempfile, time, webbrowser
 import urllib.error, urllib.parse, urllib.request
@@ -11,7 +17,7 @@ from datetime import date, datetime
 from email.message import EmailMessage
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 CASA = Path(os.environ.get("HUELLA_DIR") or Path.home() / ".huella")
 AGENTE = f"huella-rgpd/{VERSION}"
 XON = "https://api.xposedornot.com/v1"
@@ -183,10 +189,38 @@ def brecha(nombre, dominio, fecha, tipos, **extra):
             "fecha": limpio(fecha, 10), "datos": etiquetas, "peso": peso, **extra}
 
 
+def en_circulacion(b):
+    """Señales de que el dato ya está en manos de terceros, no solo expuesto."""
+    return bool(b.get("infostealer") or b.get("texto_plano") or b.get("lista_spam"))
+
+
+def pastes_de(fuentes):
+    """Nº de volcados públicos (pastes) en que aparece el correo."""
+    n = 0
+    for r in fuentes.values():
+        p = r.get("pastes", 0)
+        n = max(n, len(p) if isinstance(p, list) else int(p or 0))
+    return n
+
+
+def veredicto_circula(brechas, pastes):
+    """Frase que resume por qué los datos están en circulación, o '' si no lo están."""
+    s = []
+    if any(b.get("infostealer") for b in brechas):
+        s.append("registros de malware (infostealer)")
+    if any(b.get("texto_plano") for b in brechas):
+        s.append("contraseñas en texto plano")
+    if any(b.get("lista_spam") for b in brechas):
+        s.append("listas de spam")
+    if pastes:
+        s.append(f"{pastes} volcados públicos")
+    return "EN CIRCULACIÓN: tus datos ya están probablemente en manos de terceros (" + ", ".join(s) + ")." if s else ""
+
+
 def consultar_xon(correo):
     cod, txt = http(f"{XON}/breach-analytics?email={urllib.parse.quote(correo, safe='')}")
     if cod == 404:
-        return []
+        return {"brechas": [], "pastes": 0}
     if cod == 429:
         raise Fallo("límite de consultas alcanzado (25/hora, 100/día); prueba más tarde")
     if cod != 200:
@@ -195,13 +229,15 @@ def consultar_xon(correo):
         d = json.loads(txt)
         if "ExposedBreaches" not in d:
             if str(d.get("Error", "")).lower() == "not found":
-                return []
+                return {"brechas": [], "pastes": 0}
             raise KeyError
         filas = (d["ExposedBreaches"] or {}).get("breaches_details") or []
-        return [brecha(b["breach"], b.get("domain"), b.get("xposed_date"),
-                       [t for t in str(b.get("xposed_data") or "").split(";") if t.strip()],
-                       texto_plano="plain" in str(b.get("password_risk", "")).lower())
-                for b in filas]
+        bs = [brecha(b["breach"], b.get("domain"), b.get("xposed_date"),
+                     [t for t in str(b.get("xposed_data") or "").split(";") if t.strip()],
+                     texto_plano="plain" in str(b.get("password_risk", "")).lower())
+              for b in filas]
+        cnt = (d.get("PastesSummary") or {}).get("cnt") or 0
+        return {"brechas": bs, "pastes": int(cnt) if str(cnt).isdigit() else 0}
     except (ValueError, KeyError, TypeError, AttributeError):
         # Nunca interpretar un formato desconocido como "sin filtraciones".
         raise Fallo("el servicio ha cambiado su formato de respuesta")
@@ -209,18 +245,25 @@ def consultar_xon(correo):
 
 def consultar_hibp(correo, clave):
     cab = {"hibp-api-key": clave}
-    cod, txt = http(f"{HIBP}/breachedaccount/{urllib.parse.quote(correo, safe='')}?truncateResponse=false", cab)
-    if cod == 404:
-        return []
-    if cod != 200:
+    url = f"{HIBP}/breachedaccount/{urllib.parse.quote(correo, safe='')}?truncateResponse=false"
+    cod, txt = http(url, cab)
+    if cod not in (200, 404):
         raise Fallo({401: "clave de API no válida", 429: "límite de consultas alcanzado"}.get(cod, f"respuesta HTTP {cod}"))
     try:
-        return [brecha(b.get("Title") or b["Name"], b.get("Domain"), b.get("BreachDate"),
-                       b.get("DataClasses") or [], infostealer=bool(b.get("IsStealerLog")),
-                       lista_spam=bool(b.get("IsSpamList")))
-                for b in json.loads(txt)]
+        bs = [] if cod == 404 else [
+            brecha(b.get("Title") or b["Name"], b.get("Domain"), b.get("BreachDate"),
+                   b.get("DataClasses") or [], infostealer=bool(b.get("IsStealerLog")),
+                   lista_spam=bool(b.get("IsSpamList")))
+            for b in json.loads(txt)]
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Fallo("el servicio ha cambiado su formato de respuesta")
+    # Pastes: volcados públicos (Pastebin y similares), donde suele acabar lo robado.
+    cod, txt = http(f"{HIBP}/pasteaccount/{urllib.parse.quote(correo, safe='')}", cab)
+    try:
+        pastes = len(json.loads(txt)) if cod == 200 else 0
+    except ValueError:
+        pastes = 0
+    return {"brechas": bs, "pastes": pastes}
 
 
 def fusionar(fuentes):
@@ -423,7 +466,7 @@ def o_filtraciones(db, a):
             fuentes["Have I Been Pwned"] = lambda: consultar_hibp(correo, clave)
         for nombre, fn in fuentes.items():
             try:
-                res[nombre] = {"fecha": hoy().isoformat(), "brechas": fn()}
+                res[nombre] = {"fecha": hoy().isoformat(), **fn()}
             except Fallo as e:
                 fallos += 1
                 print(f"  AVISO {correo}: {nombre} no se pudo consultar ({e}).")
@@ -432,9 +475,13 @@ def o_filtraciones(db, a):
             print(f"\n{correo}: SIN COMPROBAR, no hay resultado.")
             continue
         bs = fusionar(res)
-        print(f"\n{correo}: {len(bs)} filtraciones conocidas")
+        np = pastes_de(res)
+        print(f"\n{correo}: {len(bs)} filtraciones conocidas" + (f" + {np} volcados públicos (pastes)" if np else ""))
         for b in bs:
-            print(f"  [{RIESGO[b['peso']]:<11}] {b['nombre']} ({b['fecha'][:4] or '?'}): {', '.join(b['datos']) or 'sin detalle'}")
+            print(f"  [{RIESGO[b['peso']]:<11}] {b['nombre']} ({b['fecha'][:4] or '?'}): {', '.join(b['datos']) or 'sin detalle'}" + ("  <<EN CIRCULACION" if en_circulacion(b) else ""))
+        aviso = veredicto_circula(bs, np)
+        if aviso:
+            print("  >> " + aviso)
     print("\nUn resultado vacío no demuestra que no haya filtraciones: solo se ven las ya catalogadas.")
     return 1 if fallos else 0
 
@@ -738,6 +785,8 @@ def pagina(db, demo=False):
     mapa = {c: fusionar(f) for c, f in db["filtraciones"].items() if f}
     todas = [b for bs in mapa.values() for b in bs]
     unicas = {(b["nombre"], b["fecha"]) for b in todas}
+    circ = [b for b in todas if en_circulacion(b)]
+    pastes_tot = sum(pastes_de(f) for f in db["filtraciones"].values() if f)
     ss = list(db["solicitudes"].values())
     cuenta = {}
     for b in todas:
@@ -751,6 +800,7 @@ def pagina(db, demo=False):
         o.append("<p class=d><b>Ejemplo con datos inventados.</b> Persona, empresas y filtraciones ficticias.</p>")
     o.append(f"<h1>Mapa de datos filtrados</h1><p class=s>{e(db['perfil']['nombre'])}, {hoy():%d/%m/%Y}. Contiene datos personales: no lo compartas.</p>")
     o.append(f"<div class=n><div><b>{len(unicas) if mapa else '?'}</b>filtraciones</div><div><b class=r4>{sum(b['peso'] >= 3 for b in todas) if mapa else '?'}</b>de riesgo alto o crítico</div>"
+             f"<div><b class=r4>{(len(circ) + bool(pastes_tot)) if mapa else '?'}</b>en circulación</div>"
              f"<div><b>{sum(bool(s['enviada']) for s in ss)}</b>solicitudes enviadas</div><div><b>{sum(map(vencida, ss))}</b>con plazo vencido</div></div>")
     if cuenta:
         tope = max(cuenta.values())
@@ -758,6 +808,14 @@ def pagina(db, demo=False):
         for d, n in sorted(cuenta.items(), key=lambda x: (-pesos.get(x[0], 1), -x[1])):
             o.append(f"<span>{e(d)}</span><i class=r{pesos.get(d, 1)} style='width:{100 * n / tope:.0f}%'></i><span>{n}</span>")
         o.append("</div>")
+        if circ or pastes_tot:
+            det = []
+            if any(b.get("infostealer") for b in circ): det.append("registros de malware (infostealer)")
+            if any(b.get("texto_plano") for b in circ): det.append("contraseñas en texto plano")
+            if any(b.get("lista_spam") for b in circ): det.append("listas de spam")
+            if pastes_tot: det.append(f"{pastes_tot} volcados públicos (pastes)")
+            o.append("<h2>En manos de terceros</h2><p>Más allá de estar expuestos, estos datos están <b>en circulación</b>: "
+                     + e(", ".join(det)) + ". Se deduce de dónde aparecen; no es una prueba, pero conviene darlos por conocidos por terceros.</p>")
         cons = [d for d in CONSEJOS if d in cuenta]
         if any(b.get("infostealer") for b in todas):
             o.append("<h2>Urgente</h2><p>Apareces en registros de malware ladrón de credenciales. Analiza y limpia tus equipos <b>antes</b> de cambiar contraseñas, y cámbialas desde un equipo limpio.</p>")
@@ -770,12 +828,16 @@ def pagina(db, demo=False):
             o.append("<p>Sin comprobar todavía.</p>")
             continue
         o.append("<p class=s>" + "; ".join(f"{e(k)}: consultado el {e(v['fecha'])}" for k, v in db["filtraciones"][c].items()) + "</p>")
+        npc = pastes_de(db["filtraciones"][c])
+        if npc:
+            o.append(f"<p>Aparece en <b>{npc}</b> volcados públicos (pastes): texto copiado en webs públicas, a menudo por atacantes.</p>")
         if not mapa[c]:
             o.append("<p>Ninguna filtración catalogada. No garantiza que no exista alguna sin publicar.</p>")
         for b in mapa[c]:
             _, em = contacto_de(b["dominio"], empresas)
             extra = " Contraseñas en texto plano." if b.get("texto_plano") else ""
             extra += " Lista de spam." if b.get("lista_spam") else ""
+            extra += " Registro de malware (infostealer)." if b.get("infostealer") else ""
             via = f"Contacto para pedir el borrado: {e(em[1] or em[2])}" if em else "Contacto RGPD no localizado: míralo en su política de privacidad."
             o.append(f"<div class=k><header><b>{e(b['nombre'])}</b><span class='e r{b['peso']}'>{RIESGO[b['peso']]}</span></header>"
                      f"<p>{e(', '.join(b['datos']) or 'Sin detalle')}.{extra}</p><p class=s>{e(b['dominio'] or 'sin dominio')}, {e(b['fecha'] or 'fecha desconocida')}. {via}</p></div>")
@@ -800,9 +862,10 @@ def pagina(db, demo=False):
 
 def o_demo(db, a):
     """Informe con datos ficticios: sin red y sin tocar tus datos."""
-    d = {"perfil": {"nombre": "Lucía Ejemplo", "correos": ["lucia@example.com"], "pais": "España"}, "solicitudes": {}, "filtraciones": {"lucia@example.com": {"Ejemplo": {"fecha": hoy().isoformat(), "brechas": [
+    d = {"perfil": {"nombre": "Lucía Ejemplo", "correos": ["lucia@example.com"], "pais": "España"}, "solicitudes": {}, "filtraciones": {"lucia@example.com": {"Ejemplo": {"fecha": hoy().isoformat(), "pastes": 2, "brechas": [
         brecha("TiendaFicticia", "tienda.example", "2024-03-11", ["Email addresses", "Passwords", "Phone numbers", "Physical addresses"]),
         brecha("ForoInventado", "foro.example", "2019-07-02", ["Email addresses", "Usernames", "Passwords", "IP addresses"], texto_plano=True),
+        brecha("MalwareDemo", "", "2023-05-01", ["Email addresses", "Passwords", "Auth tokens"], infostealer=True),
         brecha("BoletinDemo", "boletin.example", "2022-10-20", ["Email addresses", "Names"])]}}}}
     x = crear(d, "broker", "demo", "Broker Ficticio S.L.", "privacidad@broker.example", "", "es", ["lucia@example.com"])
     y = crear(d, "broker", "demo2", "Example Audiences Ltd.", "privacy@audiences.example", "", "en", ["lucia@example.com"])

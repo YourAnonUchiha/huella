@@ -3,6 +3,10 @@
 Mapa de tus datos filtrados y solicitudes RGPD para que las empresas que comercian con ellos los borren.
 Un archivo de Python, sin dependencias (Python 3.9 o superior). Tus datos se guardan solo en `~/.huella`.
 
+Además de listar en qué filtraciones apareces, marca las que están **en circulación activa**
+(registros de malware, contraseñas en texto plano, listas de spam o volcados públicos/pastes):
+los datos que con más probabilidad ya están en manos de terceros.
+
 ## Empezar
 
 ```
@@ -67,3 +71,7 @@ La herramienta no lee tu buzón: las respuestas y los rebotes los anotas tú.
 ## Pruebas
 
 `python -m unittest` (sin red)
+
+## Licencia
+
+MIT (ver `LICENSE`). Puedes usarla y modificarla libremente citando la autoría.
