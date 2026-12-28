@@ -72,6 +72,29 @@ La herramienta no lee tu buzón: las respuestas y los rebotes los anotas tú.
 
 `python -m unittest` (sin red)
 
+## rastro: triaje de IPs (herramienta compañera)
+
+`rastro.py` investiga una IP sospechosa (de tus logs, de las cabeceras de un
+correo, de un intento de ataque): red/ASN, país, DNS inverso, reputación de
+abuso y si es Tor, VPN o hosting. **Una IP lleva a una red o un proveedor, no a
+una persona ni a su casa**; sirve para investigar y reportar infraestructura
+abusiva, no para localizar a nadie.
+
+```
+python rastro.py 185.220.101.4
+python rastro.py --archivo auth.log --top 10      # extrae las IPs del log
+python rastro.py --archivo correo.eml --tor       # IPs de un email + check Tor
+```
+
+- Geolocalización y ASN: ipwho.is (gratis, sin clave). `--proveedor ip-api`
+  marca VPN/proxy/hosting (va por HTTP).
+- Reputación y Tor: define `ABUSEIPDB_API_KEY` (gratis) para añadir el score de
+  abuso, los reportes y la detección de Tor.
+- Caché local en `~/.rastro` (1 día) para no repetir consultas.
+
+Límites: la geolocalización es aproximada y a nivel de proveedor; muchas IPs son
+VPN, proxy o Tor; identificar a una persona exige una orden judicial al ISP.
+
 ## Licencia
 
 MIT (ver `LICENSE`). Puedes usarla y modificarla libremente citando la autoría.
