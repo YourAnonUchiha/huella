@@ -126,6 +126,40 @@ class T(unittest.TestCase):
         self.run_("demo", "--salida", str(out)); t = out.read_text("utf-8")
         self.assertIn("En manos de terceros", t); self.assertIn("infostealer", t); self.assertIn("volcados públicos", t)
 
+    def test_clasificacion_tipos(self):
+        casos = {"Email messages": "Mensajes privados", "Genders": "Género",
+                 "Browser user agents": "Navegador (user agent)", "Email addresses": "Correo electrónico",
+                 "IP addresses": "Dirección IP", "Physical addresses": "Dirección postal",
+                 "Usernames": "Nombre de usuario", "Names": "Nombre", "Phone numbers": "Teléfono"}
+        for crudo, esp in casos.items():
+            self.assertEqual(h.clasificar([crudo])[0], [esp], crudo)
+
+    def test_infostealer_por_nombre(self):
+        self.assertTrue(h.brecha("AlienStealerLogs", "", "2024", ["Email addresses", "Passwords"])["infostealer"])
+        self.assertTrue(h.brecha("Naz.API", "", "2024", ["Email addresses"])["infostealer"])
+        self.assertFalse(h.brecha("Dropbox", "d.com", "2016", ["Email addresses"]).get("infostealer"))
+
+    def test_totales_informe_no_duplican(self):
+        g = {"fecha": h.hoy().isoformat(), "pastes": 0, "brechas": [
+            h.brecha("Collection1", "", "2019", ["Email addresses", "Passwords"], texto_plano=True),
+            h.brecha("Dropbox", "dropbox.com", "2016", ["Email addresses"])]}
+        tb = h.unir_brechas({"a@x.com": h.fusionar({"X": g}), "b@x.com": h.fusionar({"X": g})})
+        self.assertEqual(len(tb), 2)
+        self.assertEqual(sum(h.en_circulacion(b) for b in tb), 1)
+        self.assertEqual(sum(b["peso"] >= 3 for b in tb), 1)
+
+    def test_cambio_perfil_actualiza_pendientes_y_borrar(self):
+        self.run_("solicitar", "brokers", "--limite", "2")
+        refs = list(h.cargar()["solicitudes"]); self.assertEqual(len(refs), 2)
+        self.run_("perfil", "--nombre", "Beatriz Nueva", "--correo", "ana@gmail.com", "--pais", "Francia", "--son-mios")
+        s = h.cargar()["solicitudes"][refs[0]]
+        self.assertIn("Beatriz Nueva", s["texto"])
+        self.assertTrue("Francia" in s["texto"] or "France" in s["texto"])
+        self.run_("borrar", refs[0]); self.assertNotIn(refs[0], h.cargar()["solicitudes"])
+        self.run_("marcar", refs[1], "enviada"); self.run_("borrar", refs[1])
+        self.assertIn(refs[1], h.cargar()["solicitudes"])
+        self.run_("borrar", refs[1], "--enviadas"); self.assertNotIn(refs[1], h.cargar()["solicitudes"])
+
     def test_todas_las_cartas_validas(self):
         c = h.contactos(); self.run_("solicitar", "brokers", "--nivel", "2"); db = h.cargar()
         self.assertEqual(len(db["solicitudes"]), len(c["brokers"]))

@@ -30,6 +30,8 @@ MAX_DIA = 25          # envíos/día: evita que tu proveedor te marque como spam
 PAUSA_ENVIO = 8       # segundos entre correos
 PAUSA_API = 7
 RE_CORREO = re.compile(r"[^@\s<>,;:\"]+@[^@\s<>,;:\"]+\.[^@\s<>,;:\".]+")
+# Nombres de brecha típicos de registros de malware ladrón de credenciales.
+RE_STEALER = re.compile(r"stealer|infostealer|naz\.?api|redline|raccoon|lumma|vidar|stealc|combo\s?list", re.I)
 
 ESTADOS = {
     "pendiente": "Preparada, sin enviar", "enviada": "Enviada, esperando respuesta",
@@ -39,6 +41,9 @@ ESTADOS = {
 }
 
 # clase de dato: (patrón, etiqueta, peso 0-4)
+# Orden por prioridad: lo específico antes que lo genérico. La búsqueda para en
+# la primera coincidencia, así que "Email messages" debe ir antes que "email", y
+# "email"/"ip address" antes que el "address" genérico.
 CLASES = [
     (r"password hint|security question", "Pistas o preguntas de seguridad", 3),
     (r"password", "Contraseñas", 3),
@@ -46,21 +51,29 @@ CLASES = [
     (r"credit card|bank account|cvv|payment|financial", "Datos bancarios o de pago", 4),
     (r"government|passport|social security|national id|driver|identity doc|tax id", "Documentos de identidad", 4),
     (r"health|medical|sexual|religio|political|ethnic", "Datos especialmente sensibles", 4),
-    (r"private message|chat|sms|email messages", "Mensajes privados", 3),
-    (r"physical address|address(?!es$)|home address|physical", "Dirección postal", 3),
-    (r"phone", "Teléfono", 3),
-    (r"date.? of birth|dates of birth|birth", "Fecha de nacimiento", 3),
-    (r"geo|location", "Ubicación", 2),
+    (r"email messages|private messages?|direct messages|chat logs|instant messages|\bsms\b", "Mensajes privados", 3),
     (r"ip address", "Dirección IP", 1),
     (r"email", "Correo electrónico", 1),
+    (r"phone", "Teléfono", 3),
+    (r"physical address|home address|street address|address|physical", "Dirección postal", 3),
+    (r"date.? of birth|dates of birth|birth", "Fecha de nacimiento", 3),
+    (r"geo|location|coordinates", "Ubicación", 2),
     (r"username|nickname", "Nombre de usuario", 1),
-    (r"name", "Nombre", 1),
-    (r"employ|job|occupation", "Datos laborales", 1),
-    (r"social media|profile", "Perfiles sociales", 1),
+    (r"browser user agent|user agent", "Navegador (user agent)", 1),
+    (r"device information|device usage|imei|operating system", "Información del dispositivo", 1),
+    (r"gender", "Género", 1),
+    (r"spoken language|languages", "Idiomas", 1),
+    (r"nationalit", "Nacionalidad", 1),
+    (r"age group|ages", "Franja de edad", 1),
+    (r"education level", "Nivel de estudios", 1),
+    (r"employ|job title|job|occupation", "Datos laborales", 1),
+    (r"website activity|browsing histor", "Actividad web", 1),
+    (r"social media|social connections|profile", "Perfiles sociales", 1),
     (r"purchase|order", "Compras", 2),
+    (r"time zone", "Zona horaria", 1),
+    (r"avatar|\bbio\b|biograph", "Perfil público", 1),
+    (r"name", "Nombre", 1),
 ]
-# El orden importa: "IP addresses"/"Email addresses" antes que "address".
-CLASES.sort(key=lambda c: 0 if c[0] in ("ip address", "email") else 1)
 RIESGO = {0: "Sin detalle", 1: "Bajo", 2: "Medio", 3: "Alto", 4: "Crítico"}
 CONSEJOS = {
     "Contraseñas": "Cambia la contraseña en ese servicio y en cualquier otro donde la repitieras. Usa un gestor y activa la verificación en dos pasos.",
@@ -183,6 +196,8 @@ def clasificar(tipos):
 
 def brecha(nombre, dominio, fecha, tipos, **extra):
     etiquetas, peso = clasificar(tipos)
+    if RE_STEALER.search(nombre or "") and not extra.get("lista_spam"):
+        extra["infostealer"] = True
     if extra.get("texto_plano") or extra.get("infostealer"):
         peso = 4
     return {"nombre": limpio(nombre, 120), "dominio": limpio(dominio, 120).lower(),
@@ -286,6 +301,24 @@ def fusionar(fuentes):
             else:
                 salida.append({**b, "datos": list(b["datos"]), "_k": clave, "fuentes": [fuente]})
     return sorted(salida, key=lambda b: (-b["peso"], b["nombre"].lower()))
+
+
+def unir_brechas(mapa):
+    """Combina la misma brecha vista en varios correos, para no contarla dos veces."""
+    out = []
+    for bs in mapa.values():
+        for b in bs:
+            k = (re.sub(r"\W|\d{4}$", "", b["nombre"].lower()), b["fecha"][:4])
+            for s in out:
+                if s["_k"] == k or (b["dominio"] and s["dominio"] == b["dominio"] and s["fecha"][:4] == b["fecha"][:4]):
+                    s["datos"] += [x for x in b["datos"] if x not in s["datos"]]
+                    s["peso"] = max(s["peso"], b["peso"])
+                    for f in ("texto_plano", "infostealer", "lista_spam"):
+                        s[f] = s.get(f) or b.get(f)
+                    break
+            else:
+                out.append({**b, "datos": list(b["datos"]), "_k": k})
+    return out
 
 
 def contacto_de(dominio, empresas):
@@ -448,8 +481,14 @@ def o_perfil(db, a):
         raise Fallo("Solo se pueden usar direcciones propias o autorizadas.")
     db["perfil"] = {"nombre": limpio(nombre, 120), "correos": correos, "pais": limpio(pais, 60)}
     db["filtraciones"] = {c: v for c, v in db["filtraciones"].items() if c in correos}
+    for s in db["solicitudes"].values():
+        if s["estado"] == "pendiente":  # re-renderiza con el nuevo nombre/país; las enviadas no se tocan
+            base = db["perfil"]["correos"] if s["tipo"] == "broker" else s["correos"]
+            s["correos"] = [c for c in base if c in correos] or correos[:1]
+            plant = CARTAS[s["idioma"]]
+            s["texto"] = rellenar(plant[s["tipo"]] + plant["fin"], s, db["perfil"], fecha=hoy().isoformat())
     guardar(db)
-    print("Perfil guardado.")
+    print("Perfil guardado." + (" Cartas pendientes actualizadas." if db["solicitudes"] else ""))
 
 
 def o_filtraciones(db, a):
@@ -482,6 +521,9 @@ def o_filtraciones(db, a):
         aviso = veredicto_circula(bs, np)
         if aviso:
             print("  >> " + aviso)
+    if any(b.get("infostealer") for fs in db["filtraciones"].values() for b in fusionar(fs)):
+        print("\nURGENTE: apareces en registros de malware ladrón de credenciales. Limpia el equipo ANTES de\n"
+              "cambiar contraseñas y cámbialas desde un equipo limpio.")
     print("\nUn resultado vacío no demuestra que no haya filtraciones: solo se ven las ya catalogadas.")
     return 1 if fallos else 0
 
@@ -753,6 +795,23 @@ def o_informe(db, a):
         webbrowser.open(f.resolve().as_uri())
 
 
+def o_borrar(db, a):
+    borradas, ignoradas = [], []
+    for ref in a.ref:
+        s = db["solicitudes"].get(ref.upper())
+        if not s:
+            ignoradas.append(f"{limpio(ref, 20)} (no existe)")
+        elif s["enviada"] and not a.enviadas:
+            ignoradas.append(f"{s['ref']} (ya enviada; usa --enviadas para borrarla igualmente)")
+        else:
+            del db["solicitudes"][s["ref"]]
+            borradas.append(s["ref"])
+    guardar(db)
+    print(f"{len(borradas)} solicitudes borradas" + (": " + ", ".join(borradas) if borradas else "."))
+    for x in ignoradas:
+        print("  omitida:", x)
+
+
 def o_olvidar(db, a):
     if preguntar(f"Se borrará todo lo guardado por huella en {CASA}. Escribe BORRAR: ") != "BORRAR":
         print("Cancelado.")
@@ -783,7 +842,7 @@ def pagina(db, demo=False):
     e = lambda x: html.escape(str(x), quote=True)
     empresas = contactos()["empresas"]
     mapa = {c: fusionar(f) for c, f in db["filtraciones"].items() if f}
-    todas = [b for bs in mapa.values() for b in bs]
+    todas = unir_brechas(mapa)  # únicas entre correos: los totales no cuentan dos veces la misma
     unicas = {(b["nombre"], b["fecha"]) for b in todas}
     circ = [b for b in todas if en_circulacion(b)]
     pastes_tot = sum(pastes_de(f) for f in db["filtraciones"].values() if f)
@@ -907,6 +966,8 @@ def analizador():
     x = n("reclamar", o_reclamar, "borrador de reclamación ante la AEPD"); x.add_argument("ref")
     x = n("informe", o_informe, "generar y abrir el informe HTML"); x.add_argument("--no-abrir", action="store_true")
     x = n("demo", o_demo, "informe de ejemplo con datos ficticios"); x.add_argument("--salida", default="informe_demo.html")
+    x = n("borrar", o_borrar, "borrar una o varias solicitudes por referencia")
+    x.add_argument("ref", nargs="+"); x.add_argument("--enviadas", action="store_true", help="permitir borrar también las ya enviadas")
     n("olvidar", o_olvidar, "borrar todo lo guardado en este equipo")
     return p
 

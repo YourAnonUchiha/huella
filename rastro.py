@@ -215,7 +215,10 @@ def investigar(ip, proveedor="ipwho.is", usar_cache=True, tor=None):
     if usar_cache:
         c = cache_lee(ip)
         if c:
-            return {**c, "cache": True}
+            c = {**c, "cache": True}
+            if tor is not None and c.get("alcance") == "pública":
+                c["tor"] = ip in tor  # el check Tor no se cachea: se recalcula si se pide --tor
+            return c
     ver, alcance, global_ = clasificar(ip)
     info = {"ip": ip, "version": ver, "alcance": alcance, "ptr": "", "geo": {}, "red": {},
             "rep": {}, "tor": None, "notas": [], "cache": False}
@@ -297,6 +300,8 @@ def o_investigar(a):
     objetivos += cuenta.most_common(a.top)
     if not objetivos:
         raise Fallo("No hay IPs. Pasa una IP, o un archivo con --archivo registro.log")
+    if a.proveedor == "ip-api":
+        print("AVISO: ip-api.com va por HTTP (sin cifrar); la IP consultada viaja en claro por la red.", file=sys.stderr)
     tor = None
     if a.tor:
         try:

@@ -19,7 +19,8 @@ O por órdenes:
 python huella.py perfil                         # tu nombre y tus correos
 python huella.py filtraciones                   # en qué filtraciones apareces
 python huella.py clave                          # ¿está filtrada esta contraseña?
-python huella.py solicitar brokers              # cartas a los 50 brokers de nivel 1
+python huella.py solicitar brokers              # 50 brokers de nivel 1 (los que venden datos)
+python huella.py solicitar brokers --nivel 2    # las 188 empresas (nivel 1 + publicidad/seguimiento)
 python huella.py solicitar filtradas --id dropbox.com   # borrar cuenta en una empresa filtrada
 python huella.py informe                        # informe HTML con mapa, consejos y cartas
 python huella.py enviar                         # simulación

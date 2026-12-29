@@ -82,6 +82,20 @@ class T(unittest.TestCase):
             self.assertEqual(self.run_("8.8.8.8"), 0)  # un fallo por IP no aborta el lote
         self.assertIn("formato", self.out)
 
+    def test_tor_desde_cache_se_recalcula(self):
+        import time as _t
+        with mock.patch.object(r, "http", return_value=(200, json.dumps(IPWHOIS))) as h_:
+            self.run_("185.220.101.4")
+            tf = Path(self.t.name) / "tor-exits.txt"; tf.write_text("185.220.101.4\n"); _t_ = _t.time(); os.utime(tf, (_t_, _t_))
+            self.run_("185.220.101.4", "--tor")
+            self.assertEqual(h_.call_count, 1)  # la segunda sale de caché, pero Tor se recalcula
+        self.assertIn("nodo de salida Tor", self.out); self.assertIn("ALTA", self.out)
+
+    def test_aviso_ipapi_va_por_http(self):
+        with mock.patch.object(r, "http", return_value=(200, json.dumps(IPAPI))):
+            self.run_("8.8.8.8", "--proveedor", "ip-api")
+        self.assertIn("HTTP", self.out)
+
     def test_sin_objetivos(self):
         self.assertEqual(self.run_(), 1); self.assertIn("No hay IPs", self.out)
 
