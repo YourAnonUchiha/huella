@@ -160,6 +160,23 @@ class T(unittest.TestCase):
         self.assertIn(refs[1], h.cargar()["solicitudes"])
         self.run_("borrar", refs[1], "--enviadas"); self.assertNotIn(refs[1], h.cargar()["solicitudes"])
 
+    def test_mac_no_es_direccion_postal(self):
+        self.assertEqual(h.clasificar(["MAC addresses"]), (["Dirección MAC"], 1))
+        self.assertEqual(h.clasificar(["Physical addresses"])[0], ["Dirección postal"])
+
+    def test_quitar_correo_filtrado_descarta_carta_brecha(self):
+        self.run_("perfil", "--nombre", "Ana Pérez", "--correo", "ana@gmail.com", "--correo", "viejo@gmail.com", "--pais", "España", "--son-mios")
+        db = h.cargar()
+        db["filtraciones"] = {"viejo@gmail.com": {"X": {"fecha": h.hoy().isoformat(), "pastes": 0,
+            "brechas": [h.brecha("Dropbox", "dropbox.com", "2016", ["Email addresses"])]}}}
+        h.guardar(db)
+        self.run_("solicitar", "filtradas", "--id", "dropbox.com")
+        s = list(h.cargar()["solicitudes"].values())
+        self.assertEqual(len(s), 1); self.assertEqual(s[0]["correos"], ["viejo@gmail.com"])
+        self.run_("perfil", "--nombre", "Ana Pérez", "--correo", "ana@gmail.com", "--pais", "España", "--son-mios")
+        self.assertEqual(len(h.cargar()["solicitudes"]), 0)  # se descarta, no se reasigna a ana@gmail.com
+        self.assertIn("descartadas", self.out)
+
     def test_todas_las_cartas_validas(self):
         c = h.contactos(); self.run_("solicitar", "brokers", "--nivel", "2"); db = h.cargar()
         self.assertEqual(len(db["solicitudes"]), len(c["brokers"]))

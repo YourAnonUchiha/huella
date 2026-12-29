@@ -55,6 +55,7 @@ CLASES = [
     (r"ip address", "Dirección IP", 1),
     (r"email", "Correo electrónico", 1),
     (r"phone", "Teléfono", 3),
+    (r"mac address", "Dirección MAC", 1),
     (r"physical address|home address|street address|address|physical", "Dirección postal", 3),
     (r"date.? of birth|dates of birth|birth", "Fecha de nacimiento", 3),
     (r"geo|location|coordinates", "Ubicación", 2),
@@ -481,14 +482,25 @@ def o_perfil(db, a):
         raise Fallo("Solo se pueden usar direcciones propias o autorizadas.")
     db["perfil"] = {"nombre": limpio(nombre, 120), "correos": correos, "pais": limpio(pais, 60)}
     db["filtraciones"] = {c: v for c, v in db["filtraciones"].items() if c in correos}
-    for s in db["solicitudes"].values():
-        if s["estado"] == "pendiente":  # re-renderiza con el nuevo nombre/país; las enviadas no se tocan
-            base = db["perfil"]["correos"] if s["tipo"] == "broker" else s["correos"]
-            s["correos"] = [c for c in base if c in correos] or correos[:1]
-            plant = CARTAS[s["idioma"]]
-            s["texto"] = rellenar(plant[s["tipo"]] + plant["fin"], s, db["perfil"], fecha=hoy().isoformat())
+    descartadas = []
+    for ref, s in list(db["solicitudes"].items()):
+        if s["estado"] != "pendiente":  # las enviadas no se tocan
+            continue
+        if s["tipo"] == "broker":
+            s["correos"] = correos
+        else:  # carta de brecha: va ligada a un correo concreto. Si se quita, NO se reasigna a otro
+            quedan = [c for c in s["correos"] if c in correos]
+            if not quedan:
+                del db["solicitudes"][ref]
+                descartadas.append(s["empresa"])
+                continue
+            s["correos"] = quedan
+        plant = CARTAS[s["idioma"]]
+        s["texto"] = rellenar(plant[s["tipo"]] + plant["fin"], s, db["perfil"], fecha=hoy().isoformat())
     guardar(db)
     print("Perfil guardado." + (" Cartas pendientes actualizadas." if db["solicitudes"] else ""))
+    if descartadas:
+        print("Cartas de brecha descartadas (su correo ya no está en el perfil): " + ", ".join(descartadas))
 
 
 def o_filtraciones(db, a):
